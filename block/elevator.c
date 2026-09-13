@@ -228,8 +228,8 @@ int elevator_init(struct request_queue *q)
 		e = elevator_get(q, CONFIG_DEFAULT_IOSCHED, false);
 	if (!e) {
 		printk(KERN_ERR
-			"Default I/O scheduler not found. Using noop.\n");
-		e = elevator_get(q, "noop", false);
+			"Default I/O scheduler not found. Using mq-deadline.\n");
+		e = elevator_get(q, "mq-deadline", false);
 	}
 
 	err = e->ops.sq.elevator_init_fn(q, e);
@@ -983,7 +983,7 @@ int elevator_init_mq(struct request_queue *q)
 	if (unlikely(q->elevator))
 		goto out;
 
-	e = elevator_get(q, "mq-deadline", false);
+	e = elevator_get(q, CONFIG_DEFAULT_IOSCHED, false);
 	if (!e)
 		goto out;
 
