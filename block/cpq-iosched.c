@@ -51,16 +51,16 @@
 /*
  * Default tunables
  */
-static const int read_expire = HZ / 8;        /* 125ms */
+static const int read_expire = HZ / 10;       /* 100ms */
 static const int write_expire = 2 * HZ;       /* 2s */
 static const int writes_starved = 4;
 static const int prio_aging_expire = 10 * HZ; /* 10s */
-static const int fifo_batch = 8;
+static const int fifo_batch = 4;
 
-#define CPQ_FORE_TIMEOUT        (2 * HZ)       /* 2s */
-#define CPQ_BACK_TIMEOUT        (HZ / 8)       /* 125ms */
+#define CPQ_FORE_TIMEOUT        (HZ)           /* 1s */
+#define CPQ_BACK_TIMEOUT        (HZ / 10)      /* 100ms */
 #define CPQ_SLICE_IDLE          (4000000)      /* 4ms */
-#define CPQ_IO_THRESHOLD        (3000000)      /* 3ms */
+#define CPQ_IO_THRESHOLD        (0)            /* disabled */
 #define CPQ_ASYNC_DEPTH_MAX     (8)
 
 /*
