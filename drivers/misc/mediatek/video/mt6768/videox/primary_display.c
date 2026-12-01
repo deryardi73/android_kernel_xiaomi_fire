@@ -3062,7 +3062,7 @@ static int _disp_primary_path_check_trigger(void *data)
 
 static int _disp_primary_path_check_trigger_delay_33ms(void *data)
 {
-	struct sched_param param = {.sched_priority = 94 };
+	struct sched_param param = {.sched_priority = 60 };
 
 	sched_setscheduler(current, SCHED_RR, &param);
 	dpmgr_enable_event(pgc->dpmgr_handle,
@@ -3504,7 +3504,7 @@ static void decouple_mirror_irq_callback(enum DISP_MODULE_ENUM module,
 static int decouple_mirror_update_rdma_config_thread(void *data)
 {
 	int ret;
-	struct sched_param param = {.sched_priority = 94 };
+	struct sched_param param = {.sched_priority = 60 };
 
 	sched_setscheduler(current, SCHED_RR, &param);
 
@@ -3628,7 +3628,7 @@ static void primary_display_frame_update_irq_callback(
 
 static int primary_display_frame_update_kthread(void *data)
 {
-	struct sched_param param = {.sched_priority = 94 };
+	struct sched_param param = {.sched_priority = 60 };
 
 	sched_setscheduler(current, SCHED_RR, &param);
 	for (;;) {
@@ -3649,7 +3649,7 @@ static int primary_display_frame_update_kthread(void *data)
 #ifdef MTK_FB_ION_SUPPORT /* FIXME: remove when ION ready */
 static int _present_fence_release_worker_thread(void *data)
 {
-	struct sched_param param = {.sched_priority = 87 };
+	struct sched_param param = {.sched_priority = 50 };
 
 	sched_setscheduler(current, SCHED_RR, &param);
 
@@ -5818,7 +5818,7 @@ int primary_display_trigger(int blocking, void *callback, int need_merge)
  */
 static int decouple_trigger_worker_thread(void *data)
 {
-	struct sched_param param = {.sched_priority = 94 };
+	struct sched_param param = {.sched_priority = 60 };
 
 	sched_setscheduler(current, SCHED_RR, &param);
 
