@@ -21,7 +21,7 @@
 #include <linux/rbtree.h>
 #include <linux/sbitmap.h>
 #include <linux/ioprio.h>
-#include <linux/hashtable.h>
+#include <linux/ktime.h>
 #include <linux/elevator.h>
 #include <linux/jiffies.h>
 
@@ -47,11 +47,6 @@
 #define CPQ_GROUP_FG    0  /* Foreground */
 #define CPQ_GROUP_BG    1  /* Background */
 #define CPQ_GROUPS      2
-
-/*
- * Hash bits for request lookup
- */
-#define CPQ_HASH_BITS   6
 
 /*
  * Default tunables
@@ -92,9 +87,8 @@ struct cpq_queue {
 	uint32_t inserted;
 	uint32_t merged;
 	uint32_t dispatched;
-	atomic_t completed;
 
-	unsigned long last_issue;
+	u64 last_issue;
 };
 
 /*
@@ -113,8 +107,7 @@ struct cpq_group {
 struct cpq_data {
 	struct cpq_group groups[CPQ_GROUPS];
 
-	/* Hash table for request lookup */
-	DECLARE_HASHTABLE(hash, CPQ_HASH_BITS);
+	struct list_head dispatch;
 
 	/* Dispatch state */
 	unsigned int batching;
@@ -126,7 +119,7 @@ struct cpq_data {
 	unsigned long group_switch_time;
 
 	/* Last time last_dir changed (slice_idle) */
-	unsigned long dir_switch_time;
+	u64 dir_switch_time;
 
 	/* Tunables */
 	int fifo_expire[CPQ_DIR_COUNT];
@@ -140,24 +133,6 @@ struct cpq_data {
 	unsigned int cpq_log;
 
 	spinlock_t lock;
-	spinlock_t zone_lock;
-};
-
-/*
- * Per-request data  
- */
-struct cpq_rq {
-	struct rb_node rb_node;
-	struct list_head fifo;
-	struct hlist_node hash;
-
-	sector_t rb_key;
-	unsigned long deadline;
-	unsigned long issue_time;
-
-	unsigned int group;
-	unsigned int prio;
-	unsigned int aged;
 };
 
 /*
@@ -187,13 +162,37 @@ static inline u8 cpq_rq_ioclass(struct request *rq)
  */
 static inline unsigned int cpq_determine_group(struct request *rq)
 {
-	u8 ioclass = cpq_rq_ioclass(rq);
-
-	/* IDLE class goes to background */
-	if (ioclass == IOPRIO_CLASS_IDLE)
+	if (cpq_rq_ioclass(rq) == IOPRIO_CLASS_IDLE ||
+	    (rq->cmd_flags & REQ_BACKGROUND))
 		return CPQ_GROUP_BG;
 
 	return CPQ_GROUP_FG;
+}
+
+static inline unsigned int cpq_bio_prio(struct bio *bio)
+{
+	struct io_context *ioc = rq_ioc(bio);
+	u16 prio = bio_prio(bio);
+
+	if (!ioprio_valid(prio) && ioc)
+		prio = ioc->ioprio;
+
+	return cpq_ioprio_class_to_prio(IOPRIO_PRIO_CLASS(prio));
+}
+
+static inline void cpq_rq_set_class(struct request *rq, unsigned int group,
+                                    unsigned int prio)
+{
+	rq->elv.priv[0] = (void *)(unsigned long)(prio | (group << 2));
+	rq->elv.priv[1] = (void *)(unsigned long)jiffies;
+}
+
+static inline struct cpq_queue *cpq_rq_queue(struct cpq_data *cd,
+                                             struct request *rq)
+{
+	unsigned long v = (unsigned long)rq->elv.priv[0];
+
+	return &cd->groups[v >> 2].prio[v & 3];
 }
 
 /*
@@ -207,11 +206,7 @@ cpq_rb_root(struct cpq_queue *cq, struct request *rq)
 
 static void cpq_add_rq_rb(struct cpq_queue *cq, struct request *rq)
 {
-	struct rb_root *root = cpq_rb_root(cq, rq);
-	struct cpq_rq *crq = rq->elv.priv[0];
-
-	crq->rb_key = blk_rq_pos(rq) + blk_rq_sectors(rq);
-	elv_rb_add(root, rq);
+	elv_rb_add(cpq_rb_root(cq, rq), rq);
 }
 
 static inline void cpq_del_rq_rb(struct cpq_queue *cq, struct request *rq)
@@ -252,15 +247,10 @@ static void cpq_remove_request(struct request_queue *q,
                                struct cpq_queue *cq,
                                struct request *rq)
 {
-	struct cpq_rq *crq = rq->elv.priv[0];
-
 	list_del_init(&rq->queuelist);
 
 	if (!RB_EMPTY_NODE(&rq->rb_node))
 		cpq_del_rq_rb(cq, rq);
-
-	if (crq && !hlist_unhashed(&crq->hash))
-		hash_del(&crq->hash);
 
 	elv_rqhash_del(q, rq);
 	if (q->last_merge == rq)
@@ -291,20 +281,18 @@ static bool cpq_group_has_work(struct cpq_data *cd, unsigned int group)
  */
 static struct request *cpq_dispatch_request_from_queue(struct cpq_data *cd,
                                                         struct cpq_queue *cq,
-                                                        unsigned long now)
+                                                        unsigned long now,
+                                                        u64 now_ns)
 {
 	struct request *rq = NULL;
-	struct cpq_rq *crq;
 	int order[CPQ_DIR_COUNT];
 	int dir, k;
 	bool queue_hot;
 
 	/* io_threshold gates the fast path: only a queue we issued from
 	 * recently gets to skip straight to next_rq. 0 disables it. */
-	queue_hot = cd->io_threshold &&
-	            cq->last_issue &&
-	            time_before(now, cq->last_issue +
-	                         nsecs_to_jiffies(cd->io_threshold));
+	queue_hot = cd->io_threshold && cq->last_issue &&
+	            now_ns - cq->last_issue < cd->io_threshold;
 
 	if (queue_hot && cd->batching < cd->fifo_batch && cq->next_rq[cd->last_dir]) {
 		dir = cd->last_dir;
@@ -325,8 +313,7 @@ static struct request *cpq_dispatch_request_from_queue(struct cpq_data *cd,
 	if (!list_empty(&cq->fifo_list[CPQ_WRITE]) &&
 	    (list_empty(&cq->fifo_list[CPQ_READ]) ||
 	     (cd->starved >= cd->writes_starved &&
-	      time_after_eq(now, cd->dir_switch_time +
-	                    nsecs_to_jiffies(cd->slice_idle))))) {
+	      now_ns - cd->dir_switch_time >= cd->slice_idle))) {
 		order[0] = CPQ_WRITE;
 		order[1] = CPQ_READ;
 	} else {
@@ -340,41 +327,18 @@ static struct request *cpq_dispatch_request_from_queue(struct cpq_data *cd,
 		if (list_empty(&cq->fifo_list[dir]))
 			continue;
 
-		/* Get first request in FIFO */
 		rq = rq_entry_fifo(cq->fifo_list[dir].next);
-		crq = rq->elv.priv[0];
 
-		if (!crq)
-			continue;
-
-		/* Check if deadline expired or aged */
-		if (time_after_eq(now, crq->deadline)) {
+		if (cq->next_rq[dir] && cd->batching < cd->fifo_batch &&
+		    !time_after_eq(now, (unsigned long)rq->fifo_time))
+			rq = cq->next_rq[dir];
+		else
 			cd->batching = 0;
-			cq->next_rq[dir] = elv_rb_latter_request(rq->q, rq);
-			cpq_remove_request(rq->q, cq, rq);
-			cq->dispatched++;
-			goto found;
-		}
 
-		/* Check priority aging */
-		if (cd->prio_aging_expire && !crq->aged &&
-		    time_after_eq(now, crq->issue_time + cd->prio_aging_expire)) {
-			crq->aged = 1;
-		}
-
-		/* Try sector-ordered dispatch from rbtree */
-		if (!RB_EMPTY_ROOT(&cq->sort_list[dir])) {
-			struct rb_node *node = rb_first(&cq->sort_list[dir]);
-
-			if (node) {
-				rq = rb_entry_rq(node);
-				cd->batching = 0;
-				cq->next_rq[dir] = elv_rb_latter_request(rq->q, rq);
-				cpq_remove_request(rq->q, cq, rq);
-				cq->dispatched++;
-				goto found;
-			}
-		}
+		cq->next_rq[dir] = elv_rb_latter_request(rq->q, rq);
+		cpq_remove_request(rq->q, cq, rq);
+		cq->dispatched++;
+		goto found;
 	}
 
 	return NULL;
@@ -386,10 +350,10 @@ found:
 		cd->starved++;
 
 	if (dir != cd->last_dir)
-		cd->dir_switch_time = now;
+		cd->dir_switch_time = now_ns;
 
 	cd->last_dir = dir;
-	cq->last_issue = now;
+	cq->last_issue = now_ns;
 	return rq;
 }
 
@@ -402,8 +366,10 @@ static struct request *cpq_dispatch_aged_requests(struct cpq_data *cd,
                                                    unsigned long now)
 {
 	struct request *rq;
-	struct cpq_rq *crq;
 	int i, j, dir;
+
+	if (!cd->prio_aging_expire)
+		return NULL;
 
 	for (i = 0; i < CPQ_GROUPS; i++) {
 		for (j = CPQ_PRIO_BE; j <= CPQ_PRIO_IDLE; j++) {
@@ -414,19 +380,14 @@ static struct request *cpq_dispatch_aged_requests(struct cpq_data *cd,
 					continue;
 
 				rq = rq_entry_fifo(cq->fifo_list[dir].next);
-				crq = rq->elv.priv[0];
-				if (!crq)
+
+				if (time_before(now, (unsigned long)rq->elv.priv[1] +
+				                cd->prio_aging_expire))
 					continue;
 
-				if (cd->prio_aging_expire && !crq->aged &&
-				    time_after_eq(now, crq->issue_time + cd->prio_aging_expire))
-					crq->aged = 1;
-
-				if (crq->aged) {
-					cpq_remove_request(rq->q, cq, rq);
-					cq->dispatched++;
-					return rq;
-				}
+				cpq_remove_request(rq->q, cq, rq);
+				cq->dispatched++;
+				return rq;
 			}
 		}
 	}
@@ -447,7 +408,7 @@ static int cpq_init_sched(struct request_queue *q, struct elevator_type *e)
 	if (!eq)
 		return -ENOMEM;
 
-	cd = kzalloc(sizeof(*cd), GFP_KERNEL);
+	cd = kzalloc_node(sizeof(*cd), GFP_KERNEL, q->node);
 	if (!cd) {
 		kobject_put(&eq->kobj);
 		return -ENOMEM;
@@ -464,22 +425,18 @@ static int cpq_init_sched(struct request_queue *q, struct elevator_type *e)
 			cd->groups[i].prio[j].inserted = 0;
 			cd->groups[i].prio[j].merged = 0;
 			cd->groups[i].prio[j].dispatched = 0;
-			atomic_set(&cd->groups[i].prio[j].completed, 0);
-			cd->groups[i].prio[j].last_issue = jiffies;
 		}
 		cd->groups[i].batched = 0;
 		cd->groups[i].starved = 0;
 	}
 
-	/* Initialize hash table */
-	hash_init(cd->hash);
+	INIT_LIST_HEAD(&cd->dispatch);
 
 	/* Set group timeouts */
 	cd->groups[CPQ_GROUP_FG].timeout = CPQ_FORE_TIMEOUT;
 	cd->groups[CPQ_GROUP_BG].timeout = CPQ_BACK_TIMEOUT;
 
 	spin_lock_init(&cd->lock);
-	spin_lock_init(&cd->zone_lock);
 
 	/* Initialize dispatch state */
 	cd->batching = 0;
@@ -488,7 +445,7 @@ static int cpq_init_sched(struct request_queue *q, struct elevator_type *e)
 
 	cd->active_group = CPQ_GROUP_FG;
 	cd->group_switch_time = jiffies;
-	cd->dir_switch_time = jiffies;
+	cd->dir_switch_time = ktime_get_ns();
 
 	/* Set tunables */
 	cd->fifo_expire[CPQ_READ] = read_expire;
@@ -525,6 +482,8 @@ static void cpq_exit_sched(struct elevator_queue *e)
 			WARN_ON(!list_empty(&cd->groups[i].prio[j].fifo_list[1]));
 		}
 	}
+
+	WARN_ON(!list_empty(&cd->dispatch));
 
 	kfree(cd);
 }
@@ -587,100 +546,61 @@ static void cpq_limit_depth(unsigned int op, struct blk_mq_alloc_data *data)
 }
 
 /*
- * Prepare request
- */
-static void cpq_prepare_request(struct request *rq, struct bio *bio)
-{
-	struct cpq_rq *crq;
-
-	crq = kzalloc(sizeof(*crq), GFP_ATOMIC);
-	if (!crq) {
-		rq->elv.priv[0] = NULL;
-		return;
-	}
-
-	RB_CLEAR_NODE(&crq->rb_node);
-	INIT_LIST_HEAD(&crq->fifo);
-	INIT_HLIST_NODE(&crq->hash);
-
-	crq->deadline = jiffies;
-	crq->issue_time = jiffies;
-	crq->aged = 0;
-	crq->group = cpq_determine_group(rq);
-	crq->prio = cpq_ioprio_class_to_prio(cpq_rq_ioclass(rq));
-
-	rq->elv.priv[0] = crq;
-}
-
-/*
- * Finish request
- */
-static void cpq_finish_request(struct request *rq)
-{
-	struct cpq_rq *crq = rq->elv.priv[0];
-	struct cpq_data *cd;
-	struct cpq_queue *cq;
-
-	if (!crq)
-		return;
-
-	if (rq->q && rq->q->elevator) {
-		cd = rq->q->elevator->elevator_data;
-		cq = &cd->groups[crq->group].prio[crq->prio];
-		atomic_inc(&cq->completed);
-	}
-
-	kfree(crq);
-	rq->elv.priv[0] = NULL;
-}
-
-/*
  * Insert requests
  */
-static void cpq_insert_requests(struct blk_mq_hw_ctx *hctx,
-                                struct list_head *list, bool at_head)
+static void cpq_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
+                               bool at_head)
 {
 	struct request_queue *q = hctx->queue;
 	struct cpq_data *cd = q->elevator->elevator_data;
-	struct request *rq, *next;
+	const enum cpq_data_dir dir = rq_data_dir(rq);
+	struct cpq_queue *cq;
+
+	if (blk_mq_sched_try_insert_merge(q, rq))
+		return;
+
+	blk_mq_sched_request_inserted(rq);
+
+	if (at_head || blk_rq_is_passthrough(rq)) {
+		if (at_head)
+			list_add(&rq->queuelist, &cd->dispatch);
+		else
+			list_add_tail(&rq->queuelist, &cd->dispatch);
+		return;
+	}
+
+	cpq_rq_set_class(rq, cpq_determine_group(rq),
+	                 cpq_ioprio_class_to_prio(cpq_rq_ioclass(rq)));
+	cq = cpq_rq_queue(cd, rq);
+
+	cpq_add_rq_rb(cq, rq);
+
+	if (rq_mergeable(rq)) {
+		elv_rqhash_add(q, rq);
+		if (!q->last_merge)
+			q->last_merge = rq;
+	}
+
+	rq->fifo_time = jiffies + cd->fifo_expire[dir];
+	list_add_tail(&rq->queuelist, &cq->fifo_list[dir]);
+
+	cq->inserted++;
+}
+
+static void cpq_insert_requests(struct blk_mq_hw_ctx *hctx,
+                                struct list_head *list, bool at_head)
+{
+	struct cpq_data *cd = hctx->queue->elevator->elevator_data;
 	unsigned long flags;
 
 	spin_lock_irqsave(&cd->lock, flags);
 
-	list_for_each_entry_safe(rq, next, list, queuelist) {
-		struct cpq_rq *crq = rq->elv.priv[0];
-		const enum cpq_data_dir dir = rq_data_dir(rq);
-		struct cpq_queue *cq;
+	while (!list_empty(list)) {
+		struct request *rq;
 
-		if (!crq) {
-			list_del_init(&rq->queuelist);
-			blk_mq_request_bypass_insert(rq, false);
-			continue;
-		}
-
-		cq = &cd->groups[crq->group].prio[crq->prio];
-
+		rq = list_first_entry(list, struct request, queuelist);
 		list_del_init(&rq->queuelist);
-
-		cpq_add_rq_rb(cq, rq);
-
-		if (rq_mergeable(rq)) {
-			elv_rqhash_add(q, rq);
-			hash_add(cd->hash, &crq->hash, blk_rq_pos(rq));
-		}
-
-		if (!q->last_merge)
-			q->last_merge = rq;
-
-		rq->fifo_time = jiffies + cd->fifo_expire[dir];
-		crq->deadline = rq->fifo_time;
-
-		if (at_head)
-			list_add(&rq->queuelist, &cq->fifo_list[dir]);
-		else
-			list_add_tail(&rq->queuelist, &cq->fifo_list[dir]);
-
-		cq->inserted++;
+		cpq_insert_request(hctx, rq, at_head);
 	}
 
 	spin_unlock_irqrestore(&cd->lock, flags);
@@ -696,11 +616,18 @@ static struct request *cpq_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	struct request *rq = NULL;
 	unsigned long flags;
 	unsigned long now = jiffies;
+	u64 now_ns = ktime_get_ns();
 	unsigned int group_order[CPQ_GROUPS];
 	unsigned int active, other, gi, i, j;
-	bool active_timed_out;
+	bool active_has_work;
 
 	spin_lock_irqsave(&cd->lock, flags);
+
+	if (!list_empty(&cd->dispatch)) {
+		rq = list_first_entry(&cd->dispatch, struct request, queuelist);
+		list_del_init(&rq->queuelist);
+		goto out;
+	}
 
 	/* Requests that aged past prio_aging_expire bypass strict order */
 	rq = cpq_dispatch_aged_requests(cd, now);
@@ -713,10 +640,11 @@ static struct request *cpq_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	 * fore_timeout/back_timeout and BG actually has work, let BG in. */
 	active = cd->active_group;
 	other = active ^ 1;
-	active_timed_out = time_after_eq(now, cd->group_switch_time +
-	                                  cd->groups[active].timeout);
+	active_has_work = cpq_group_has_work(cd, active);
 
-	if (active_timed_out && cpq_group_has_work(cd, other)) {
+	if (active_has_work && cpq_group_has_work(cd, other) &&
+	    time_after_eq(now, cd->group_switch_time +
+	                  cd->groups[active].timeout)) {
 		group_order[0] = other;
 		group_order[1] = active;
 	} else {
@@ -731,15 +659,16 @@ static struct request *cpq_dispatch_request(struct blk_mq_hw_ctx *hctx)
 		for (j = 0; j < CPQ_PRIO_LEVELS; j++) {
 			struct cpq_queue *cq = &cd->groups[i].prio[j];
 
-			rq = cpq_dispatch_request_from_queue(cd, cq, now);
+			rq = cpq_dispatch_request_from_queue(cd, cq, now, now_ns);
 			if (rq) {
-				if (i != cd->active_group) {
-					cd->groups[cd->active_group].starved++;
+				if (i == active) {
+					cd->groups[i].batched++;
+				} else if (active_has_work || i == CPQ_GROUP_FG) {
+					if (active_has_work)
+						cd->groups[active].starved++;
 					cd->active_group = i;
 					cd->group_switch_time = now;
 					cd->groups[i].batched = 0;
-				} else {
-					cd->groups[i].batched++;
 				}
 
 				cd->batching++;
@@ -760,6 +689,9 @@ static bool cpq_has_work(struct blk_mq_hw_ctx *hctx)
 {
 	struct cpq_data *cd = hctx->queue->elevator->elevator_data;
 	int i, j, k;
+
+	if (!list_empty_careful(&cd->dispatch))
+		return true;
 
 	for (i = 0; i < CPQ_GROUPS; i++) {
 		for (j = 0; j < CPQ_PRIO_LEVELS; j++) {
@@ -803,8 +735,7 @@ static int cpq_request_merge(struct request_queue *q, struct request **req,
 {
 	struct cpq_data *cd = q->elevator->elevator_data;
 	sector_t sector = bio_end_sector(bio);
-	const u8 ioclass = IOPRIO_PRIO_CLASS(bio->bi_ioprio);
-	const unsigned int prio = cpq_ioprio_class_to_prio(ioclass);
+	const unsigned int prio = cpq_bio_prio(bio);
 	int dir = bio_data_dir(bio);
 	struct request *__rq;
 	int i;
@@ -838,18 +769,14 @@ static void cpq_request_merged(struct request_queue *q, struct request *req,
                                enum elv_merge type)
 {
 	struct cpq_data *cd = q->elevator->elevator_data;
-	struct cpq_rq *crq = req->elv.priv[0];
 	struct cpq_queue *cq;
 
-	if (!crq)
+	if (type != ELEVATOR_FRONT_MERGE)
 		return;
 
-	cq = &cd->groups[crq->group].prio[crq->prio];
-
-	if (type == ELEVATOR_FRONT_MERGE) {
-		elv_rb_del(cpq_rb_root(cq, req), req);
-		cpq_add_rq_rb(cq, req);
-	}
+	cq = cpq_rq_queue(cd, req);
+	elv_rb_del(cpq_rb_root(cq, req), req);
+	cpq_add_rq_rb(cq, req);
 }
 
 /*
@@ -859,13 +786,23 @@ static void cpq_merged_requests(struct request_queue *q, struct request *rq,
                                 struct request *next)
 {
 	struct cpq_data *cd = q->elevator->elevator_data;
-	struct cpq_rq *crq_next = next->elv.priv[0];
 	struct cpq_queue *cq;
 
-	if (!crq_next)
+	if (list_empty(&next->queuelist)) {
+		elv_rqhash_del(q, next);
+		if (q->last_merge == next)
+			q->last_merge = NULL;
 		return;
+	}
 
-	cq = &cd->groups[crq_next->group].prio[crq_next->prio];
+	cq = cpq_rq_queue(cd, next);
+
+	if (!list_empty(&rq->queuelist) && cpq_rq_queue(cd, rq) == cq &&
+	    time_before((unsigned long)next->fifo_time,
+	                (unsigned long)rq->fifo_time)) {
+		list_move(&rq->queuelist, &next->queuelist);
+		rq->fifo_time = next->fifo_time;
+	}
 
 	cpq_remove_request(q, cq, next);
 	cq->merged++;
@@ -937,7 +874,7 @@ static ssize_t cpq_fore_timeout_store(struct elevator_queue *e,
 	if (ret < 0)
 		return ret;
 
-	cd->groups[CPQ_GROUP_FG].timeout = msecs_to_jiffies(data);
+	cd->groups[CPQ_GROUP_FG].timeout = msecs_to_jiffies(max(data, 0));
 	return count;
 }
 
@@ -959,7 +896,7 @@ static ssize_t cpq_back_timeout_store(struct elevator_queue *e,
 	if (ret < 0)
 		return ret;
 
-	cd->groups[CPQ_GROUP_BG].timeout = msecs_to_jiffies(data);
+	cd->groups[CPQ_GROUP_BG].timeout = msecs_to_jiffies(max(data, 0));
 	return count;
 }
 
@@ -974,13 +911,13 @@ static ssize_t cpq_slice_idle_store(struct elevator_queue *e,
                                     const char *page, size_t count)
 {
 	struct cpq_data *cd = e->elevator_data;
-	u64 data;
-	int ret = kstrtou64(page, 0, &data);
+	unsigned int data;
+	int ret = kstrtouint(page, 0, &data);
 
 	if (ret < 0)
 		return ret;
 
-	cd->slice_idle = data * 1000;
+	cd->slice_idle = (u64)data * 1000;
 	return count;
 }
 
@@ -1057,8 +994,6 @@ static struct elevator_type cpq_mq = {
 		.depth_updated = cpq_depth_updated,
 		.insert_requests = cpq_insert_requests,
 		.dispatch_request = cpq_dispatch_request,
-		.prepare_request = cpq_prepare_request,
-		.finish_request = cpq_finish_request,
 		.next_request = cpq_rb_latter_request,
 		.former_request = cpq_rb_former_request,
 		.bio_merge = cpq_bio_merge,
