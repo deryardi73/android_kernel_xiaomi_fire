@@ -147,6 +147,7 @@ struct DDP_MMP_Events {
 	mmp_event primary_pm_qos;
 };
 
+#ifdef CONFIG_MMPROFILE
 struct DDP_MMP_Events *ddp_mmp_get_events(void);
 void init_ddp_mmp_events(void);
 void ddp_mmp_init(void);
@@ -159,6 +160,29 @@ void ddp_mmp_wdma_layer(struct WDMA_CONFIG_STRUCT *wdma_layer,
 void ddp_mmp_rdma_layer(struct RDMA_CONFIG_STRUCT *rdma_layer,
 	unsigned int rdma_num, unsigned int down_sample_x,
 	unsigned int down_sample_y);
+#else
+/*
+ * ddp_mmp.o is only built when CONFIG_MMPROFILE=y, so provide no-op
+ * stubs to keep the display drivers linking when it is disabled.
+ */
+static inline struct DDP_MMP_Events *ddp_mmp_get_events(void)
+{
+	static struct DDP_MMP_Events dummy_events;
+
+	return &dummy_events;
+}
+static inline void init_ddp_mmp_events(void) { }
+static inline void ddp_mmp_init(void) { }
+static inline void ddp_mmp_ovl_layer(struct OVL_CONFIG_STRUCT *pLayer,
+	unsigned int down_sample_x, unsigned int down_sample_y,
+	unsigned int session) { }
+static inline void ddp_mmp_wdma_layer(struct WDMA_CONFIG_STRUCT *wdma_layer,
+	unsigned int wdma_num, unsigned int down_sample_x,
+	unsigned int down_sample_y) { }
+static inline void ddp_mmp_rdma_layer(struct RDMA_CONFIG_STRUCT *rdma_layer,
+	unsigned int rdma_num, unsigned int down_sample_x,
+	unsigned int down_sample_y) { }
+#endif
 
 /*defined in mmp driver, should remove it */
 
