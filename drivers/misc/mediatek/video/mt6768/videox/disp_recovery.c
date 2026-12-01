@@ -634,7 +634,7 @@ done:
 
 static int primary_display_check_recovery_worker_kthread(void *data)
 {
-	struct sched_param param = {.sched_priority = 87 };
+	struct sched_param param = {.sched_priority = 50 };
 	int ret = 0;
 	int i = 0;
 	int esd_try_cnt = 1; /* 20; */
@@ -1148,7 +1148,7 @@ done:
 
 static int external_display_check_recovery_worker_kthread(void *data)
 {
-	struct sched_param param = {.sched_priority = 87 };
+	struct sched_param param = {.sched_priority = 50 };
 	int ret = 0;
 	int i = 0;
 	int esd_try_cnt = 5;	/* 20; */
