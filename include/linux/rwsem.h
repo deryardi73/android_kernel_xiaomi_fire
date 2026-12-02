@@ -39,9 +39,6 @@ struct rw_semaphore {
 	 */
 	struct task_struct *owner;
 #endif
-#ifdef CONFIG_MTK_TASK_TURBO
-	struct task_struct *turbo_owner;
-#endif
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 	struct lockdep_map	dep_map;
 #endif
@@ -91,11 +88,7 @@ static inline int rwsem_is_locked(struct rw_semaphore *sem)
 #define __RWSEM_OPT_INIT(lockname)
 #endif
 
-#ifdef CONFIG_MTK_TASK_TURBO
-#define __RWSEM_TURBO_OWNER_INIT(lock_name)	 .turbo_owner = NULL
-#else
 #define __RWSEM_TURBO_OWNER_INIT(lock_name)
-#endif
 
 #define __RWSEM_INITIALIZER(name)				\
 	{ __RWSEM_INIT_COUNT(name),				\

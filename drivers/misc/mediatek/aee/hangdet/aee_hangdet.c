@@ -355,9 +355,6 @@ static void kwdt_dump_func(void)
 	if (p_mt_aee_dump_irq_info)
 		p_mt_aee_dump_irq_info();
 #endif
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	sysrq_sched_debug_show_at_AEE();
-#endif
 	if (toprgu_base)
 		iowrite32(WDT_RST_RELOAD, toprgu_base + WDT_RST);
 	/* trigger HWT */

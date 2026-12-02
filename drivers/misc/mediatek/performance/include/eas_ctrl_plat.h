@@ -11,10 +11,6 @@ extern unsigned int sysctl_sched_sync_hint_enable;
 
 /* EAS */
 extern int uclamp_min_for_perf_idx(int group_idx, int min_value);
-extern void set_sched_rotation_enable(bool enable);
-extern int set_sched_boost_type(int type);
-extern int get_sched_boost_type(void);
-extern int sched_set_cpuprefer(pid_t pid, unsigned int prefer_type);
 
 /* Isolation */
 extern struct cpumask __cpu_isolated_mask;

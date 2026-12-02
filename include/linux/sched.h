@@ -699,9 +699,6 @@ struct task_struct {
 	int				wake_cpu;
 #endif
 	int				on_rq;
-#ifdef CONFIG_MTK_SCHED_CPU_PREFER
-	int				cpu_prefer;
-#endif
 
 	int				prio;
 	int				static_prio;
@@ -717,7 +714,6 @@ struct task_struct {
 	int				boost;
 	u64				boost_period;
 	u64				boost_expires;
-	u64				last_enqueued_ts;
 
 #ifdef CONFIG_CGROUP_SCHED
 	struct task_group		*sched_task_group;
@@ -1350,13 +1346,6 @@ struct task_struct {
 
 	ANDROID_KABI_RESERVE(7);
 	ANDROID_KABI_RESERVE(8);
-#ifdef CONFIG_MTK_TASK_TURBO
-	unsigned short turbo:1;
-	unsigned short render:1;
-	unsigned short inherit_cnt:14;
-	short nice_backup;
-	atomic_t inherit_types;
-#endif
 
 	/*
 	 * New fields for task_struct should be added above here, so that

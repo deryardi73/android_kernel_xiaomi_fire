@@ -25,9 +25,6 @@
 /* boost value */
 static struct mutex boost_eas;
 
-static bool perf_sched_big_task_rotation;
-static pid_t last_cpu_prefer_pid;
-static int last_cpu_perfer_type;
 
 #ifdef MTK_K14_EAS_BOOST
 #include "eas_ctrl.h"
@@ -60,182 +57,6 @@ static unsigned long policy_mask[NR_CGROUP];
 /************************/
 
 /********************************************************************/
-
-/* Add procfs to control sysctl_sched_rotation_enable */
-/* sysctl_sched_rotation_enable: eas_ctrl_plat.h */
-static ssize_t perfmgr_sched_big_task_rotation_proc_write(struct file *filp,
-		const char *ubuf, size_t cnt, loff_t *pos)
-{
-	int data = 0;
-	int rv = check_proc_write(&data, ubuf, cnt);
-
-	if (rv != 0)
-		return rv;
-
-	perf_sched_big_task_rotation = data;
-
-#ifdef CONFIG_MTK_SCHED_BIG_TASK_MIGRATE
-	if (data)
-		set_sched_rotation_enable(true);
-	else
-		set_sched_rotation_enable(false);
-#endif
-
-	return cnt;
-}
-
-static int perfmgr_sched_big_task_rotation_proc_show(struct seq_file *m,
-	void *v)
-{
-	seq_printf(m, "%d\n", perf_sched_big_task_rotation);
-
-	return 0;
-}
-
-/* Add procfs to control sched_boost */
-/* set_sched_boost_type: eas_ctrl_plat.h */
-static ssize_t perfmgr_sched_boost_proc_write(struct file *filp,
-		const char *ubuf, size_t cnt, loff_t *pos)
-{
-	int data = 0;
-	int rv = check_proc_write(&data, ubuf, cnt);
-
-	if (rv != 0)
-		return rv;
-
-	if (data < 0 || data > 2)
-		return -EINVAL;
-
-#if defined(CONFIG_CGROUPS) && defined(CONFIG_MTK_SCHED_CPU_PREFER)
-	if (set_sched_boost_type(data) < 0)
-		return -EINVAL;
-#endif
-
-	return cnt;
-}
-
-static int perfmgr_sched_boost_proc_show(struct seq_file *m, void *v)
-{
-	int boost_type = 0;
-
-#if defined(CONFIG_CGROUPS) && defined(CONFIG_MTK_SCHED_CPU_PREFER)
-	boost_type = get_sched_boost_type();
-#endif
-
-	seq_printf(m, "sched_boost = %d ", boost_type);
-	if (boost_type == 0)
-		seq_puts(m, "(no boost)\n");
-	else if (boost_type == 1)
-		seq_puts(m, "(all boost)\n");
-	else if (boost_type == 2)
-		seq_puts(m, "(foreground boost)\n");
-	else
-		seq_puts(m, "(invalid setting)\n");
-
-	return 0;
-}
-
-/* Add procfs to control cpu_prefer */
-/* set_sched_boost_type: eas_ctrl_plat.h */
-static ssize_t perfmgr_cpu_prefer_proc_write(struct file *filp,
-		const char *ubuf, size_t cnt, loff_t *pos)
-{
-	char buf[64];
-	pid_t pid, type;
-
-	if (cnt >= sizeof(buf))
-		return -EINVAL;
-
-	if (copy_from_user(buf, ubuf, cnt))
-		return -EFAULT;
-	buf[cnt] = '\0';
-
-	if (sscanf(buf, "%d %d", (int *)&pid, &type) != 2)
-		return -EFAULT;
-
-#ifdef CONFIG_MTK_SCHED_CPU_PREFER
-	if (sched_set_cpuprefer(pid, type) != 0)
-		return -EINVAL;
-#endif
-	last_cpu_prefer_pid = pid;
-	last_cpu_perfer_type = type;
-
-	return cnt;
-}
-
-static int perfmgr_cpu_prefer_proc_show(struct seq_file *m, void *v)
-{
-	seq_printf(m, "last pid:%d, type:%d\n",
-		(int)last_cpu_prefer_pid, last_cpu_perfer_type);
-
-	return 0;
-}
-
-static int perfmgr_set_sched_isolation_proc_show(struct seq_file *m, void *v)
-{
-	seq_puts(m, "");
-	return 0;
-}
-static ssize_t perfmgr_set_sched_isolation_proc_write(struct file *filp,
-		const char *ubuf, size_t cnt, loff_t *pos)
-{
-	unsigned int cpu_id = -1;
-	char buf[64];
-
-	if (cnt >= sizeof(buf))
-		return -EINVAL;
-
-	if (copy_from_user(buf, ubuf, cnt))
-		return -EFAULT;
-	buf[cnt] = '\0';
-
-	if (sscanf(buf, "%iu", &cpu_id) != 1)
-		return -EINVAL;
-
-	if (cpu_id >= nr_cpu_ids)
-		return cnt;
-
-	sched_isolate_cpu(cpu_id);
-
-	return cnt;
-}
-static int perfmgr_set_sched_deisolation_proc_show(struct seq_file *m, void *v)
-{
-	seq_puts(m, "");
-	return 0;
-}
-static ssize_t perfmgr_set_sched_deisolation_proc_write(struct file *filp,
-		const char *ubuf, size_t cnt, loff_t *pos)
-{
-	unsigned int cpu_id = -1;
-	char buf[64];
-
-	if (cnt >= sizeof(buf))
-		return -EINVAL;
-
-	if (copy_from_user(buf, ubuf, cnt))
-		return -EFAULT;
-	buf[cnt] = '\0';
-
-	if (sscanf(buf, "%iu", &cpu_id) != 1)
-		return -EINVAL;
-
-	if (cpu_id >= nr_cpu_ids)
-		return cnt;
-
-	sched_unisolate_cpu(cpu_id);
-
-	return cnt;
-}
-
-static int perfmgr_sched_isolated_proc_show(struct seq_file *m, void *v)
-{
-
-	seq_printf(m, "cpu_isolated_mask=0x%lx\n",
-		__cpu_isolated_mask.bits[0]);
-
-	return 0;
-}
 
 #ifdef MTK_K14_EAS_BOOST
 static void walt_mode(int enable)
@@ -733,9 +554,6 @@ static int perfmgr_debug_ta_boost_proc_show(struct seq_file *m, void *v)
 PROC_FOPS_RW(m_sched_migrate_cost_n);
 PROC_FOPS_RW(sched_stune_task_thresh);
 #endif
-PROC_FOPS_RW(sched_big_task_rotation);
-PROC_FOPS_RW(sched_boost);
-PROC_FOPS_RW(cpu_prefer);
 
 #ifdef MTK_K14_EAS_BOOST
 /* boost value */
@@ -757,94 +575,9 @@ PROC_FOPS_RW(perfserv_ext_launch_mon);
 PROC_FOPS_RW(perfserv_prefer_idle);
 #endif
 
-PROC_FOPS_RW(set_sched_isolation);
-PROC_FOPS_RW(set_sched_deisolation);
-PROC_FOPS_RO(sched_isolated);
 /*******************************************/
 int eas_ctrl_init(struct proc_dir_entry *parent)
 {
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	int ret = 0;
-	size_t i;
-#ifdef MTK_K14_EAS_BOOST
-#if defined(CONFIG_SCHED_TUNE)
-	int j;
-#endif
-#endif
-	struct pentry {
-		const char *name;
-		const struct file_operations *fops;
-	};
-
-	const struct pentry entries[] = {
-		/*--sched migrate cost n--*/
-#ifdef MTK_K14_EAS_BOOST
-		PROC_ENTRY(m_sched_migrate_cost_n),
-		PROC_ENTRY(sched_stune_task_thresh),
-#endif
-		PROC_ENTRY(sched_big_task_rotation),
-		PROC_ENTRY(sched_boost),
-		PROC_ENTRY(cpu_prefer),
-		PROC_ENTRY(set_sched_isolation),
-		PROC_ENTRY(set_sched_deisolation),
-		PROC_ENTRY(sched_isolated),
-#ifdef MTK_K14_EAS_BOOST
-		PROC_ENTRY(perfserv_prefer_idle),
-		/*--ext_launch--*/
-		PROC_ENTRY(perfserv_ext_launch_mon),
-		/* boost value */
-		PROC_ENTRY(perfserv_fg_boost),
-		PROC_ENTRY(perfserv_bg_boost),
-		PROC_ENTRY(perfserv_ta_boost),
-		PROC_ENTRY(current_fg_boost),
-		PROC_ENTRY(debug_fg_boost),
-		PROC_ENTRY(current_bg_boost),
-		PROC_ENTRY(debug_bg_boost),
-		PROC_ENTRY(current_ta_boost),
-		PROC_ENTRY(debug_ta_boost),
-		PROC_ENTRY(boot_boost),
-#endif
-	};
-
-	/* create procfs */
-	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		if (!proc_create(entries[i].name, 0644,
-					parent, entries[i].fops)) {
-			pr_debug("%s(), create /eas_ctrl%s failed\n",
-					__func__, entries[i].name);
-			ret = -EINVAL;
-			goto out;
-		}
-	}
-
-	perf_sched_big_task_rotation = 0;
-#ifdef MTK_K14_EAS_BOOST
-#if defined(CONFIG_SCHED_TUNE)
-	/* boost value */
-	for (i = 0; i < NR_CGROUP; i++) {
-		current_boost_value[i] = 0;
-		for (j = 0; j < EAS_MAX_KIR; j++)
-			boost_value[i][j] = 0;
-		prefer_idle[i] = 0;
-	}
-#endif
-
-#if defined(CONFIG_UCLAMP_TASK_GROUP) && defined(CONFIG_SCHED_TUNE)
-	/* uclamp */
-	for (i = 0; i < NR_CGROUP; i++) {
-		//cur_uclamp_min[i] = 0;
-		//debug_uclamp_min[i] = -1;
-		for (j = 0; j < EAS_UCLAMP_MAX_KIR; j++)
-			uclamp_min[i][j] = 0;
-	}
-#endif
-	perf_sched_stune_task_thresh = -1;
-	debug_fix_boost = 0;
-#endif
-	last_cpu_prefer_pid = (pid_t)0;
-	last_cpu_perfer_type = 0;
-out:
-#endif
 	mutex_init(&boost_eas);
 	return 0;
 }

@@ -679,22 +679,6 @@ static void fbt_find_ex_max_blc(int pid, unsigned long long buffer_id,
 
 static int fbt_is_cl_isolated(int cluster, bool include_offline)
 {
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	cpumask_t mask;
-	cpumask_t count_mask = CPU_MASK_NONE;
-
-	arch_get_cluster_cpus(&mask, cluster);
-
-	if (include_offline) {
-		cpumask_complement(&count_mask, cpu_online_mask);
-		cpumask_or(&count_mask, &count_mask, cpu_isolated_mask);
-		cpumask_and(&count_mask, &count_mask, &mask);
-	} else
-		cpumask_and(&count_mask, &mask, cpu_isolated_mask);
-
-	if (cpumask_weight(&count_mask) == cpumask_weight(&mask))
-		return 1;
-#endif
 
 	return 0;
 }
@@ -711,12 +695,6 @@ static void fbt_set_cap_margin_locked(int set)
 	fpsgo_systrace_c_fbt_gm(-100, 0, set?1024:def_capacity_margin,
 					"cap_margin");
 
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	if (set)
-		set_capacity_margin(1024);
-	else
-		set_capacity_margin(def_capacity_margin);
-#endif
 	set_cap_margin = set;
 }
 
@@ -4620,29 +4598,8 @@ static ssize_t enable_switch_cap_margin_show(struct kobject *kobj,
 		char *buf)
 {
 	char temp[FPSGO_SYSFS_MAX_BUFF_SIZE] = "";
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	int posi = 0;
-	int length;
-#endif
 
 	mutex_lock(&fbt_mlock);
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-
-	length = scnprintf(temp + posi,
-		FPSGO_SYSFS_MAX_BUFF_SIZE - posi,
-		"fbt_cap_margin_enable %d\n", fbt_cap_margin_enable);
-	posi += length;
-
-	length = scnprintf(temp + posi,
-		FPSGO_SYSFS_MAX_BUFF_SIZE - posi,
-		"set_cap_margin %d\n", set_cap_margin);
-	posi += length;
-
-	length = scnprintf(temp + posi,
-		FPSGO_SYSFS_MAX_BUFF_SIZE - posi,
-		"get_cap_margin %d\n", get_capacity_margin());
-	posi += length;
-#endif
 	mutex_unlock(&fbt_mlock);
 
 	return scnprintf(buf, PAGE_SIZE, "%s", temp);
@@ -5184,9 +5141,6 @@ int __init fbt_cpu_init(void)
 	fbt_down_throttle_enable = 1;
 	sync_flag = -1;
 	fbt_sync_flag_enable = 1;
-#ifdef CONFIG_MTK_SCHED_EXTENSION
-	def_capacity_margin = get_capacity_margin();
-#endif
 	fbt_cap_margin_enable = 1;
 	boost_ta = fbt_get_default_boost_ta();
 	adjust_loading = fbt_get_default_adj_loading();
