@@ -166,6 +166,11 @@ static inline unsigned int cpq_determine_group(struct request *rq)
 	    (rq->cmd_flags & REQ_BACKGROUND))
 		return CPQ_GROUP_BG;
 
+	if ((req_op(rq) == REQ_OP_DISCARD ||
+	     req_op(rq) == REQ_OP_SECURE_ERASE) &&
+	    !(rq->cmd_flags & REQ_SYNC))
+		return CPQ_GROUP_BG;
+
 	return CPQ_GROUP_FG;
 }
 
