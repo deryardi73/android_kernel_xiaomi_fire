@@ -959,6 +959,11 @@ struct rq {
 	int			active_balance;
 	int			push_cpu;
 	struct cpu_stop_work	active_balance_work;
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+	int			misfit_pid;
+	unsigned int		misfit_ticks;
+	unsigned long		misfit_push_last;
+#endif
 
 	/* CPU of this runqueue: */
 	int			cpu;
@@ -1411,6 +1416,12 @@ DECLARE_PER_CPU(struct sched_domain *, sd_numa);
 DECLARE_PER_CPU(struct sched_domain *, sd_asym_packing);
 DECLARE_PER_CPU(struct sched_domain *, sd_asym_cpucapacity);
 extern struct static_key_false sched_asym_cpucapacity;
+
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+extern void misfit_push_tick(struct rq *rq);
+#else
+static inline void misfit_push_tick(struct rq *rq) { }
+#endif
 
 struct sched_group_capacity {
 	atomic_t		ref;

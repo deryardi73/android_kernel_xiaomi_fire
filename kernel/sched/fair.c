@@ -45,6 +45,13 @@ unsigned int normalized_sysctl_sched_latency		= 6000000ULL;
  */
 unsigned int sysctl_sched_sync_hint_enable = 1;
 
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+unsigned int sysctl_sched_misfit_push = 1;
+unsigned int sysctl_sched_misfit_push_ticks = 2;
+unsigned int sysctl_sched_misfit_push_cooldown_ms = 20;
+unsigned int sysctl_sched_sync_wake_fit = 1;
+#endif
+
 /*
  * Enable/disable using cstate knowledge in idle sibling selection
  */
@@ -7317,6 +7324,23 @@ static DEFINE_PER_CPU(cpumask_t, energy_cpus);
  * let's keep things simple by re-using the existing slow path.
  */
 
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+static inline bool sync_wake_fits(struct task_struct *p, int cpu)
+{
+	if (!sysctl_sched_sync_wake_fit ||
+	    !static_branch_unlikely(&sched_asym_cpucapacity))
+		return true;
+
+	return cpu_rq(cpu)->nr_running <= 1 &&
+	       task_fits_capacity(p, capacity_of(cpu));
+}
+#else
+static inline bool sync_wake_fits(struct task_struct *p, int cpu)
+{
+	return true;
+}
+#endif
+
 static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sync)
 {
 	unsigned long prev_energy = ULONG_MAX, best_energy = ULONG_MAX;
@@ -7330,7 +7354,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	if (sysctl_sched_sync_hint_enable && sync) {
 		cpu = smp_processor_id();
 		if (cpumask_test_cpu(cpu, &p->cpus_allowed) &&
-			!cpu_isolated(cpu))
+			!cpu_isolated(cpu) && sync_wake_fits(p, cpu))
 			return cpu;
 	}
 
@@ -10268,6 +10292,90 @@ out_unlock:
 
 	return 0;
 }
+
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+/* Smallest idle CPU bigger than @src that fits @p; ties go to the shallowest idle state. */
+static int misfit_push_target(struct task_struct *p, int src)
+{
+	unsigned long src_cap = capacity_orig_of(src);
+	unsigned long best_cap = ULONG_MAX;
+	unsigned int best_lat = UINT_MAX;
+	int cpu, best = -1;
+
+	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
+		unsigned long cap = capacity_orig_of(cpu);
+		struct cpuidle_state *idle;
+		unsigned int lat;
+
+		if (cap <= src_cap || cpu_isolated(cpu) || !idle_cpu(cpu))
+			continue;
+		if (!task_fits_capacity(p, capacity_of(cpu)))
+			continue;
+
+		idle = idle_get_state(cpu_rq(cpu));
+		lat = idle ? idle->exit_latency : 0;
+
+		if (cap < best_cap || (cap == best_cap && lat < best_lat)) {
+			best_cap = cap;
+			best_lat = lat;
+			best = cpu;
+		}
+	}
+
+	return best;
+}
+
+/* Runs from scheduler_tick() with the rq lock dropped: the stopper wakeup takes it. */
+void misfit_push_tick(struct rq *rq)
+{
+	int cpu = cpu_of(rq), dst;
+	struct task_struct *p;
+	unsigned long flags;
+	bool push = false;
+
+	if (!static_branch_unlikely(&sched_asym_cpucapacity) ||
+	    !sysctl_sched_misfit_push)
+		return;
+
+	if (!rq->misfit_task_load || rq->nr_running != 1 || rq->active_balance) {
+		rq->misfit_ticks = 0;
+		return;
+	}
+
+	rcu_read_lock();
+	p = READ_ONCE(rq->curr);
+	if (p->pid != rq->misfit_pid) {
+		rq->misfit_pid = p->pid;
+		rq->misfit_ticks = 0;
+	}
+	if (++rq->misfit_ticks < sysctl_sched_misfit_push_ticks ||
+	    time_before(jiffies, rq->misfit_push_last +
+			msecs_to_jiffies(sysctl_sched_misfit_push_cooldown_ms)) ||
+	    p->sched_class != &fair_sched_class)
+		dst = -1;
+	else
+		dst = misfit_push_target(p, cpu);
+	rcu_read_unlock();
+
+	if (dst < 0)
+		return;
+
+	raw_spin_lock_irqsave(&rq->lock, flags);
+	if (!rq->active_balance && rq->nr_running == 1 && rq->curr == p) {
+		rq->active_balance = 1;
+		rq->push_cpu = dst;
+		push = true;
+	}
+	raw_spin_unlock_irqrestore(&rq->lock, flags);
+
+	if (push) {
+		rq->misfit_push_last = jiffies;
+		rq->misfit_ticks = 0;
+		stop_one_cpu_nowait(cpu, active_load_balance_cpu_stop, rq,
+				    &rq->active_balance_work);
+	}
+}
+#endif /* CONFIG_SCHED_MISFIT_PUSH */
 
 static DEFINE_SPINLOCK(balancing);
 

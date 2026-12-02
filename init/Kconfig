@@ -1120,6 +1120,17 @@ config CHECKPOINT_RESTORE
 
 	  If unsure, say N here.
 
+config SCHED_MISFIT_PUSH
+	bool "Push misfit tasks from the scheduler tick"
+	depends on SMP && ENERGY_MODEL
+	help
+	  On asymmetric CPU capacity systems, push the only task of a CPU to an
+	  idle bigger CPU as soon as it stays a misfit for a few ticks, instead
+	  of waiting for the periodic balancer. Also makes the EAS sync-wakeup
+	  shortcut apply only when the wakee fits the waker's CPU.
+	  Tunables are in /proc/sys/kernel/sched_misfit_push* and
+	  sched_sync_wake_fit.
+
 config SCHED_AUTOGROUP
 	bool "Automatic process group scheduling"
 	select CGROUPS

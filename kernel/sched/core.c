@@ -3918,6 +3918,7 @@ void scheduler_tick(void)
 #ifdef CONFIG_SMP
 	rq->idle_balance = idle_cpu(cpu);
 	trigger_load_balance(rq);
+	misfit_push_tick(rq);
 #endif
 
 #ifdef CONFIG_MTK_QOS_FRAMEWORK

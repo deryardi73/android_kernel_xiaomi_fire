@@ -127,6 +127,10 @@ static int __maybe_unused neg_one = -1;
 
 static int zero;
 static int __maybe_unused one = 1;
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+static int misfit_push_max_ticks = 16;
+static int misfit_push_max_cooldown = 1000;
+#endif
 static int __maybe_unused two = 2;
 static int __maybe_unused four = 4;
 static int int_max = INT_MAX;
@@ -424,6 +428,44 @@ static struct ctl_table kern_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
+#ifdef CONFIG_SCHED_MISFIT_PUSH
+	{
+		.procname	= "sched_misfit_push",
+		.data		= &sysctl_sched_misfit_push,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &one,
+	},
+	{
+		.procname	= "sched_misfit_push_ticks",
+		.data		= &sysctl_sched_misfit_push_ticks,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &one,
+		.extra2		= &misfit_push_max_ticks,
+	},
+	{
+		.procname	= "sched_misfit_push_cooldown_ms",
+		.data		= &sysctl_sched_misfit_push_cooldown_ms,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &misfit_push_max_cooldown,
+	},
+	{
+		.procname	= "sched_sync_wake_fit",
+		.data		= &sysctl_sched_sync_wake_fit,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &one,
+	},
+#endif
 	{
 		.procname	= "sched_wakeup_granularity_ns",
 		.data		= &sysctl_sched_wakeup_granularity,
