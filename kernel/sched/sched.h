@@ -959,6 +959,11 @@ struct rq {
 	int			active_balance;
 	int			push_cpu;
 	struct cpu_stop_work	active_balance_work;
+#ifdef CONFIG_SCHED_MISFIT_HYST
+	int			misfit_pid;
+	unsigned int		misfit_ticks;
+	unsigned long		misfit_push_last;
+#endif
 
 	/* CPU of this runqueue: */
 	int			cpu;

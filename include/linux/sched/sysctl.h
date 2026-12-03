@@ -23,6 +23,11 @@ enum { sysctl_hung_task_timeout_secs = 0 };
 extern unsigned int sysctl_sched_latency;
 extern unsigned int sysctl_sched_min_granularity;
 extern unsigned int sysctl_sched_sync_hint_enable;
+#ifdef CONFIG_SCHED_MISFIT_HYST
+extern unsigned int sysctl_sched_misfit_hyst;
+extern unsigned int sysctl_sched_misfit_hyst_ticks;
+extern unsigned int sysctl_sched_misfit_hyst_cooldown_ms;
+#endif
 #ifdef CONFIG_SCHED_FIT_IDLE
 extern unsigned int sysctl_sched_fit_idle;
 extern unsigned int sysctl_sched_fit_idle_prev_bias;

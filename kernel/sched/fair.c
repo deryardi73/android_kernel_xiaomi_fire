@@ -45,6 +45,12 @@ unsigned int normalized_sysctl_sched_latency		= 6000000ULL;
  */
 unsigned int sysctl_sched_sync_hint_enable = 1;
 
+#ifdef CONFIG_SCHED_MISFIT_HYST
+unsigned int sysctl_sched_misfit_hyst = 1;
+unsigned int sysctl_sched_misfit_hyst_ticks = 2;
+unsigned int sysctl_sched_misfit_hyst_cooldown_ms = 20;
+#endif
+
 #ifdef CONFIG_SCHED_FIT_IDLE
 unsigned int sysctl_sched_fit_idle = 1;
 unsigned int sysctl_sched_fit_idle_prev_bias = 1;
@@ -11700,6 +11706,83 @@ void task_check_for_rotation(struct rq *src_rq)
 
 static DEFINE_RAW_SPINLOCK(migration_lock);
 static bool big_task_migration_enable = true;
+
+#ifdef CONFIG_SCHED_MISFIT_HYST
+/*
+ * True once @p has been misfit for sysctl_sched_misfit_hyst_ticks ticks and
+ * the CPU is out of cooldown. Re-arms the tick counter, so a failed attempt
+ * is retried after the same number of ticks, not on every tick.
+ */
+static bool misfit_hyst_ready(struct task_struct *p, struct rq *rq)
+{
+	if (p != READ_ONCE(rq->curr) || p->pid != rq->misfit_pid) {
+		rq->misfit_pid = p->pid;
+		rq->misfit_ticks = 0;
+	}
+	if (++rq->misfit_ticks < sysctl_sched_misfit_hyst_ticks ||
+	    time_before(jiffies, rq->misfit_push_last +
+			msecs_to_jiffies(sysctl_sched_misfit_hyst_cooldown_ms)))
+		return false;
+
+	rq->misfit_ticks = 0;
+	return true;
+}
+
+/* True if another CPU sharing @cpu's cache is running something. */
+static bool misfit_hyst_cluster_busy(int cpu)
+{
+	int i;
+
+	for_each_online_cpu(i)
+		if (i != cpu && cpus_share_cache(cpu, i) && !idle_cpu(i))
+			return true;
+	return false;
+}
+
+/*
+ * Fast path: the smallest idle CPU bigger than @rq's CPU that fits @p.
+ * Ties: a cluster that is already awake, then the shallowest idle state.
+ * -1 if there is none (the caller then falls back to EAS).
+ */
+static int misfit_hyst_idle_target(struct task_struct *p, struct rq *rq)
+{
+	int src = cpu_of(rq), cpu, best = -1;
+	unsigned long src_cap = capacity_orig_of(src);
+	unsigned long best_cap = ULONG_MAX;
+	unsigned int best_lat = UINT_MAX;
+	bool best_busy = false;
+
+	rcu_read_lock();
+	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
+		unsigned long cap = capacity_orig_of(cpu);
+		struct cpuidle_state *idle;
+		unsigned int lat;
+		bool busy;
+
+		if (cap <= src_cap || cpu_isolated(cpu) ||
+		    !available_idle_cpu(cpu) || cpu_rq(cpu)->active_balance)
+			continue;
+		if (!task_fits_capacity(p, capacity_of(cpu)))
+			continue;
+
+		idle = idle_get_state(cpu_rq(cpu));
+		lat = idle ? idle->exit_latency : 0;
+		busy = misfit_hyst_cluster_busy(cpu);
+
+		if (best < 0 || cap < best_cap ||
+		    (cap == best_cap && (busy > best_busy ||
+		     (busy == best_busy && lat < best_lat)))) {
+			best = cpu;
+			best_cap = cap;
+			best_busy = busy;
+			best_lat = lat;
+		}
+	}
+	rcu_read_unlock();
+
+	return best;
+}
+#endif /* CONFIG_SCHED_MISFIT_HYST */
 void check_for_migration(struct task_struct *p)
 {
 	int new_cpu;
@@ -11729,6 +11812,44 @@ void check_for_migration(struct task_struct *p)
 			rq->curr->nr_cpus_allowed == 1)
 			return;
 
+#ifdef CONFIG_SCHED_MISFIT_HYST
+		if (sysctl_sched_misfit_hyst) {
+			new_cpu = -1;
+			if (big_task_migration_enable && !rq->rd->overutilized &&
+			    misfit_hyst_ready(p, rq)) {
+				new_cpu = misfit_hyst_idle_target(p, rq);
+				if (new_cpu < 0) {
+					/* No idle fit: same EAS decision as MTK */
+					rcu_read_lock();
+					new_cpu = select_task_rq_fair(p, cpu,
+							SD_BALANCE_WAKE, 0, 1);
+					rcu_read_unlock();
+					if (capacity_orig_of(new_cpu) <=
+					    capacity_orig_of(cpu))
+						new_cpu = -1;
+				}
+			}
+
+			if (new_cpu >= 0) {
+				get_task_struct(p);
+				if (migrate_running_task(new_cpu, p, rq)) {
+					rq->misfit_push_last = jiffies;
+					trace_sched_big_task_migration(p->pid,
+								cpu, new_cpu);
+				}
+				put_task_struct(p);
+				return;
+			}
+
+			/*
+			 * Rotation serializes on both rq locks and
+			 * active_balance, no global lock needed.
+			 */
+			task_check_for_rotation(rq);
+			return;
+		}
+#endif
+
 		raw_spin_lock(&migration_lock);
 		rcu_read_lock();
 		new_cpu = select_task_rq_fair(p, cpu, SD_BALANCE_WAKE, 0, 1);
@@ -11752,6 +11873,10 @@ void check_for_migration(struct task_struct *p)
 		task_check_for_rotation(rq);
 		raw_spin_unlock(&migration_lock);
 	}
+#ifdef CONFIG_SCHED_MISFIT_HYST
+	else
+		rq->misfit_ticks = 0;
+#endif
 }
 #endif /* CONFIG_MTK_SCHED_BIG_TASK_MIGRATE */
 

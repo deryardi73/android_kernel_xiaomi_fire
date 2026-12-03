@@ -1133,6 +1133,19 @@ config SCHED_FIT_IDLE
 	  when no idle CPU qualifies.
 	  Tunables are in /proc/sys/kernel/sched_fit_idle*.
 
+config SCHED_MISFIT_HYST
+	bool "Hysteresis and idle-target for MTK big task migration"
+	depends on MTK_SCHED_BIG_TASK_MIGRATE && ENERGY_MODEL
+	help
+	  Replaces the per-tick work of the MTK check_for_migration():
+	  the misfit task must stay misfit for a few ticks and respect a
+	  per-CPU cooldown. The destination is the smallest idle bigger CPU
+	  that fits it (cheap, no preemption); if there is none, the same
+	  EAS decision MTK makes is used, retried every few ticks instead of
+	  every tick. The global migration lock is no longer taken, and big
+	  task rotation is kept. ticks=1 and cooldown=0 give MTK timing.
+	  Tunables are in /proc/sys/kernel/sched_misfit_hyst*.
+
 config SCHED_AUTOGROUP
 	bool "Automatic process group scheduling"
 	select CGROUPS
