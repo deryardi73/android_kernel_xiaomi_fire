@@ -45,6 +45,11 @@ unsigned int normalized_sysctl_sched_latency		= 6000000ULL;
  */
 unsigned int sysctl_sched_sync_hint_enable = 1;
 
+#ifdef CONFIG_SCHED_FIT_IDLE
+unsigned int sysctl_sched_fit_idle = 1;
+unsigned int sysctl_sched_fit_idle_prev_bias = 1;
+#endif
+
 /*
  * Enable/disable using cstate knowledge in idle sibling selection
  */
@@ -6776,9 +6781,92 @@ int select_max_spare_capacity(struct task_struct *p, int target)
 }
 #endif /* CONFIG_MTK_SCHED_EXTENSION */
 
+#ifdef CONFIG_SCHED_FIT_IDLE
+struct fit_idle_cand {
+	int		cpu;
+	unsigned long	cap;	/* capacity_orig */
+	unsigned int	lat;	/* idle state exit latency */
+	bool		prev;
+};
+
+/*
+ * Candidates that fit: smallest CPU first (energy), then prev CPU (cache),
+ * then shallowest idle state. Latency sensitive tasks: idle state first.
+ */
+static inline bool fit_idle_better(const struct fit_idle_cand *a,
+				   const struct fit_idle_cand *b,
+				   bool latency_first)
+{
+	if (latency_first && a->lat != b->lat)
+		return a->lat < b->lat;
+	if (a->cap != b->cap && !latency_first)
+		return a->cap < b->cap;
+	if (a->prev != b->prev)
+		return a->prev;
+	if (a->cap != b->cap)
+		return a->cap < b->cap;
+	return a->lat < b->lat;
+}
+
+/* Nothing fits: biggest idle CPU, then prev CPU, then shallowest idle. */
+static inline bool fit_idle_better_nofit(const struct fit_idle_cand *a,
+					 const struct fit_idle_cand *b)
+{
+	if (a->cap != b->cap)
+		return a->cap > b->cap;
+	if (a->prev != b->prev)
+		return a->prev;
+	return a->lat < b->lat;
+}
+
+/*
+ * Idle CPU for a wakeup, or -1 to let the caller fall back. Needs
+ * rcu_read_lock() (idle_get_state()).
+ */
+static int fit_idle_select(struct task_struct *p, int prev_cpu,
+			   bool latency_first)
+{
+	struct fit_idle_cand fit = { .cpu = -1 }, any = { .cpu = -1 }, c;
+	bool prev_bias = sysctl_sched_fit_idle_prev_bias;
+	int cpu;
+
+	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
+		struct cpuidle_state *idle;
+
+		if (cpu_isolated(cpu) || !available_idle_cpu(cpu) ||
+		    cpu_rq(cpu)->active_balance)
+			continue;
+
+		idle = idle_get_state(cpu_rq(cpu));
+		c.cpu = cpu;
+		c.cap = capacity_orig_of(cpu);
+		c.lat = idle ? idle->exit_latency : 0;
+		c.prev = prev_bias && cpu == prev_cpu;
+
+		if (task_fits_capacity(p, capacity_of(cpu))) {
+			if (fit.cpu < 0 || fit_idle_better(&c, &fit, latency_first))
+				fit = c;
+		} else if (any.cpu < 0 || fit_idle_better_nofit(&c, &any)) {
+			any = c;
+		}
+	}
+
+	return fit.cpu >= 0 ? fit.cpu : any.cpu;
+}
+#endif /* CONFIG_SCHED_FIT_IDLE */
+
 static int
 ___select_idle_sibling(struct task_struct *p, int prev_cpu, int new_cpu)
 {
+#ifdef CONFIG_SCHED_FIT_IDLE
+	if (sysctl_sched_fit_idle &&
+	    static_branch_unlikely(&sched_asym_cpucapacity)) {
+		int cpu = fit_idle_select(p, prev_cpu, uclamp_latency_sensitive(p));
+
+		if (cpu >= 0)
+			return cpu;
+	}
+#endif
 #ifdef CONFIG_MTK_SCHED_EXTENSION
 	if (sched_feat(SCHED_MTK_EAS)) {
 		bool prefer_idle = uclamp_latency_sensitive(p);

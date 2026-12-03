@@ -1120,6 +1120,19 @@ config CHECKPOINT_RESTORE
 
 	  If unsure, say N here.
 
+config SCHED_FIT_IDLE
+	bool "Capacity-fit, cache-affine idle CPU selection"
+	depends on SMP && ENERGY_MODEL
+	help
+	  On asymmetric CPU capacity systems, pick the idle CPU for the
+	  non-EAS wakeup path (system overutilized, EAS bailed out) by:
+	  smallest CPU the task fits on, then the previous CPU (cache
+	  hot), then the shallowest idle state. Latency sensitive tasks
+	  rank the idle state first. Without a fitting idle CPU the
+	  biggest idle CPU is used. Falls back to the existing selection
+	  when no idle CPU qualifies.
+	  Tunables are in /proc/sys/kernel/sched_fit_idle*.
+
 config SCHED_AUTOGROUP
 	bool "Automatic process group scheduling"
 	select CGROUPS
