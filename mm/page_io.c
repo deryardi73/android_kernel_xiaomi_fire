@@ -26,6 +26,9 @@
 #include <linux/uio.h>
 #include <linux/sched/task.h>
 #include <linux/pgtable.h>
+#include <linux/cpumask.h>
+#include <linux/kfifo.h>
+#include <linux/kthread.h>
 
 static struct bio *get_swap_bio(gfp_t gfp_flags,
 				struct page *page, bio_end_io_t end_io)
@@ -190,6 +193,82 @@ bad_bmap:
 }
 
 /*
+ * do_swapout() - write a locked swap cache page out to the swap device.
+ * Drops the reference taken in kcompressd_store(); __swap_writepage()
+ * unlocks the page.
+ */
+static inline void do_swapout(struct page *page)
+{
+	struct writeback_control wbc = {
+		.sync_mode = WB_SYNC_NONE,
+		.nr_to_write = SWAP_CLUSTER_MAX,
+		.range_start = 0,
+		.range_end = LLONG_MAX,
+		.for_reclaim = 1,
+	};
+
+	__swap_writepage(page, &wbc, end_swap_bio_write);
+	put_page(page);
+}
+
+/*
+ * kcompressd_store() - off-load page compression (zram) to kcompressd.
+ * Returns true if the page was queued, false to fall back to the
+ * synchronous path.
+ */
+static bool kcompressd_store(struct page *page)
+{
+	pg_data_t *pgdat = NODE_DATA(numa_node_id());
+	unsigned int ret, sysctl_kcompressd = READ_ONCE(vm_kcompressd);
+	struct page *head = NULL;
+	unsigned long flags;
+
+	/* Only kswapd can use kcompressd */
+	if (!current_is_kswapd())
+		return false;
+
+	/* kcompressd must be enabled and running */
+	if (!sysctl_kcompressd || unlikely(!pgdat->kcompressd))
+		return false;
+
+	/* We can only off-load anon pages */
+	if (!PageAnon(page))
+		return false;
+
+	/* Swap device must be sync-efficient (zram) */
+	if (!(page_swap_info(page)->flags & SWP_SYNCHRONOUS_IO))
+		return false;
+
+	/*
+	 * If the fifo is full, dequeue the head page and swap it out
+	 * ourselves to make room for the new one.
+	 */
+	spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
+	if (kfifo_len(pgdat->kcompress_fifo) >= sysctl_kcompressd * sizeof(page) &&
+	    unlikely(!kfifo_out(pgdat->kcompress_fifo, &head, sizeof(page)))) {
+		spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+		return false;
+	}
+	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+
+	/* Keep the page alive while queued */
+	get_page(page);
+
+	ret = kfifo_in_locked(pgdat->kcompress_fifo, &page, sizeof(page),
+			      &pgdat->kcompress_fifo_lock);
+	if (likely(ret))
+		wake_up_interruptible(&pgdat->kcompressd_wait);
+	else
+		put_page(page);
+
+	/* Swap out the displaced head page now (blocks until written) */
+	if (head)
+		do_swapout(head);
+
+	return ret;
+}
+
+/*
  * We may have stale swap cache pages in memory: notice
  * them here and get rid of the unnecessary final write.
  */
@@ -207,9 +286,44 @@ int swap_writepage(struct page *page, struct writeback_control *wbc)
 		end_page_writeback(page);
 		goto out;
 	}
+
+	/*
+	 * Compression within zram might block rmap/unmap of both file and
+	 * anon pages, so try to do it asynchronously if possible. The page
+	 * stays locked until kcompressd writes it out.
+	 */
+	if (kcompressd_store(page))
+		goto out;
+
 	ret = __swap_writepage(page, wbc, end_swap_bio_write);
 out:
 	return ret;
+}
+
+/*
+ * kcompressd() - kernel thread that writes queued pages to swap (zram).
+ */
+int kcompressd(void *p)
+{
+	pg_data_t *pgdat = (pg_data_t *)p;
+	struct page *page;
+
+	/*
+	 * PF_MEMALLOC | PF_KSWAPD so compression can allocate memory
+	 * without being restricted by the current allocation context.
+	 */
+	current->flags |= PF_MEMALLOC | PF_KSWAPD;
+
+	while (!kthread_should_stop()) {
+		wait_event_interruptible(pgdat->kcompressd_wait,
+				!kfifo_is_empty(pgdat->kcompress_fifo) ||
+				kthread_should_stop());
+
+		while (kfifo_out_locked(pgdat->kcompress_fifo, &page,
+					sizeof(page), &pgdat->kcompress_fifo_lock))
+			do_swapout(page);
+	}
+	return 0;
 }
 
 static inline void count_swpout_vm_event(struct page *page)
