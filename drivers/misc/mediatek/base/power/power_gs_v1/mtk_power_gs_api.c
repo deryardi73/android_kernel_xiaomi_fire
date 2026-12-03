@@ -207,9 +207,9 @@ static int mt_golden_setting_init(void)
 			pmd.array_size = REMAP_SIZE_MASK;
 			if (!pmd.addr_array)
 				pmd.addr_array =
-					kmalloc(sizeof(unsigned int) *
-							REMAP_SIZE_MASK + 1,
-							GFP_KERNEL);
+					kcalloc(REMAP_SIZE_MASK + 1,
+						sizeof(unsigned int),
+						GFP_KERNEL);
 
 			br.table_size = REMAP_SIZE_MASK;
 			br.table_pos = 0;
@@ -293,8 +293,8 @@ unsigned int mt_power_gs_base_remap_init(char *scenario, char *pmic_name,
 	struct phys_to_virt_table *table;
 
 	if (!br.table)
-		br.table = kmalloc(sizeof(struct phys_to_virt_table) *
-				REMAP_SIZE_MASK + 1, GFP_KERNEL);
+		br.table = kcalloc(REMAP_SIZE_MASK + 1,
+				sizeof(struct phys_to_virt_table), GFP_KERNEL);
 
 	if (br.table) {
 		table = br.table;

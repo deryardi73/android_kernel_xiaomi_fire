@@ -109,7 +109,7 @@ static ssize_t mtk_lp_sysfs_debugfs_write(
 	struct mtk_lp_sysfs_op *pOp = (struct mtk_lp_sysfs_op *)
 			((struct seq_file *)filp->private_data)->private;
 
-	count = min(count, sizeof(BufFromUser));
+	count = min(count, sizeof(BufFromUser) - 1);
 
 	memset(&BufFromUser[0], 0, sizeof(BufFromUser));
 	if (copy_from_user(&BufFromUser[0], userbuf, count))

@@ -144,7 +144,7 @@ static ssize_t store_debug_log(
 	return size;
 }
 
-static DEVICE_ATTR(debug_log, 0664, show_debug_log, store_debug_log);
+static DEVICE_ATTR(debug_log, 0644, show_debug_log, store_debug_log);
 
 static int spm_probe(struct platform_device *pdev)
 {

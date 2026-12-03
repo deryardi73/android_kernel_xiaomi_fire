@@ -459,7 +459,7 @@ int spower_procfs_init(void)
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
 		if (!proc_create
-		    (entries[i].name, 0664, dir, entries[i].fops))
+		    (entries[i].name, 0644, dir, entries[i].fops))
 			pr_notice("%s(), create /proc/leakage/%s failed\n",
 				__func__, entries[i].name);
 	}
@@ -579,11 +579,14 @@ efuse_end:
 		mtk_spower_make_table(&sptab[i], v_of_fuse, t_of_fuse,
 					(unsigned int)i, tab);
 		if (tab[i]->tab_raw[0].print_leakage == true)
-			p_buf += sprintf(p_buf, "%d/",
+			p_buf += scnprintf(p_buf,
+				static_power_buf + sizeof(static_power_buf) - p_buf,
+				"%d/",
 				(spower_lkg_info[idx].value /
 				tab[i]->tab_raw[0].instance));
 	}
-	p_buf += sprintf(p_buf, "\n");
+	p_buf += scnprintf(p_buf,
+		static_power_buf + sizeof(static_power_buf) - p_buf, "\n");
 
 #if defined(MTK_SPOWER_UT)
 	SPOWER_DEBUG("Start SPOWER UT!\n");

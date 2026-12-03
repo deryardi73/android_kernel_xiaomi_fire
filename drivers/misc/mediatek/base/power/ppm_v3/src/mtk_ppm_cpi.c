@@ -737,7 +737,7 @@ static int __init ppm_cpi_init(void)
 
 	/* create procfs */
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		if (!proc_create(entries[i].name, 0664, cpi_dir,
+		if (!proc_create(entries[i].name, 0644, cpi_dir,
 				entries[i].fops)) {
 			ppm_err("%s(), create /proc/ppm/cpi/%s failed\n",
 				__func__, entries[i].name);

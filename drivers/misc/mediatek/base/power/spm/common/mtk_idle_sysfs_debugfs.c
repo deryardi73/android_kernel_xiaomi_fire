@@ -60,7 +60,7 @@ static ssize_t mtk_idle_sysfs_debugfs_write(
 	struct mtk_idle_sysfs_op *pOp =
 		(struct mtk_idle_sysfs_op *)filp->private_data;
 
-	count = min(count, sizeof(BufFromUser));
+	count = min(count, sizeof(BufFromUser) - 1);
 
 	memset(&BufFromUser[0], 0, sizeof(BufFromUser));
 	if (copy_from_user(&BufFromUser[0], userbuf, count))

@@ -218,7 +218,7 @@ static int _create_procfs(void)
 		return -ENOMEM;
 	}
 
-	if (proc_create(entries[0].name, 0664, dir, entries[0].fops) == NULL)
+	if (proc_create(entries[0].name, 0644, dir, entries[0].fops) == NULL)
 		udi_info("create /proc/udi/udi_pinmux failed\n");
 
 

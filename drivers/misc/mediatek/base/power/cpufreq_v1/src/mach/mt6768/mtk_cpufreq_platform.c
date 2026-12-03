@@ -95,25 +95,24 @@ static int set_cur_volt_proc_cpu(struct buck_ctrl_t *buck_p,
 	unsigned int volt)
 {
 	unsigned int max_volt = MAX_VPROC_VOLT + 625;
+	struct regulator *reg = (buck_p->buck_id == CPU_DVFS_VPROC12) ?
+		regulator_proc12 : regulator_proc11;
 
-	if (buck_p->buck_id == CPU_DVFS_VPROC12)
-		return regulator_set_voltage(regulator_proc12, volt * 10,
-		max_volt * 10);
-	else
-		return regulator_set_voltage(regulator_proc11, volt * 10,
-		max_volt * 10);
+	if (!reg)
+		return -ENODEV;
+
+	return regulator_set_voltage(reg, volt * 10, max_volt * 10);
 }
 
 static unsigned int get_cur_volt_proc_cpu(struct buck_ctrl_t *buck_p)
 {
-	unsigned int rdata;
+	struct regulator *reg = (buck_p->buck_id == CPU_DVFS_VPROC12) ?
+		regulator_proc12 : regulator_proc11;
 
-	if (buck_p->buck_id == CPU_DVFS_VPROC12)
-		rdata = regulator_get_voltage(regulator_proc12) / 10;
-	else
-		rdata = regulator_get_voltage(regulator_proc11) / 10;
+	if (!reg)
+		return 0;
 
-	return rdata;
+	return regulator_get_voltage(reg) / 10;
 }
 
 static unsigned int mt6358_transfer2pmicval(unsigned int volt)
@@ -157,14 +156,13 @@ static int set_cur_volt_sram_cpu(struct buck_ctrl_t *buck_p,
 
 static unsigned int get_cur_volt_sram_cpu(struct buck_ctrl_t *buck_p)
 {
-	unsigned int rdata;
+	struct regulator *reg = (buck_p->buck_id == CPU_DVFS_VSRAM12) ?
+		regulator_sram12 : regulator_sram11;
 
-	if (buck_p->buck_id == CPU_DVFS_VSRAM12)
-		rdata = regulator_get_voltage(regulator_sram12) / 10;
-	else
-		rdata = regulator_get_voltage(regulator_sram11) / 10;
+	if (!reg)
+		return 0;
 
-	return rdata;
+	return regulator_get_voltage(reg) / 10;
 }
 
 static unsigned int mt6358_vsram_settletime(unsigned int old_volt,
@@ -532,11 +530,10 @@ struct hp_action_tbl cpu_dvfs_hp_action[] = {
 };
 
 unsigned int nr_hp_action = ARRAY_SIZE(cpu_dvfs_hp_action);
-static int can_turbo;
 void mt_cpufreq_turbo_action(unsigned long action,
 	unsigned int *cpus, enum mt_cpu_dvfs_id cluster_id)
 {
-	can_turbo = 0;
+	/* turbo is not supported on this platform */
 }
 
 int mt_cpufreq_turbo_config(enum mt_cpu_dvfs_id id,
@@ -545,12 +542,30 @@ int mt_cpufreq_turbo_config(enum mt_cpu_dvfs_id id,
 	return 1;
 }
 
+static struct regulator *cpufreq_regulator_get(struct device *dev,
+	const char *id)
+{
+	struct regulator *reg = regulator_get(dev, id);
+
+	if (IS_ERR(reg)) {
+		tag_pr_notice("%s: regulator_get(%s) failed (%ld)\n",
+			__func__, id, PTR_ERR(reg));
+		return NULL;
+	}
+
+	return reg;
+}
+
 int mt_cpufreq_regulator_map(struct platform_device *pdev)
 {
-	regulator_proc11 = regulator_get(&pdev->dev, "vproc11");
-	regulator_proc12 = regulator_get(&pdev->dev, "vproc12");
-	regulator_sram11 = regulator_get(&pdev->dev, "vsram_proc11");
-	regulator_sram12 = regulator_get(&pdev->dev, "vsram_proc12");
+	regulator_proc11 = cpufreq_regulator_get(&pdev->dev, "vproc11");
+	regulator_proc12 = cpufreq_regulator_get(&pdev->dev, "vproc12");
+	regulator_sram11 = cpufreq_regulator_get(&pdev->dev, "vsram_proc11");
+	regulator_sram12 = cpufreq_regulator_get(&pdev->dev, "vsram_proc12");
+
+	/* vsram is HW auto-tracked, only vproc is mandatory */
+	if (!regulator_proc11 || !regulator_proc12)
+		return -ENODEV;
 
 	return 0;
 }
@@ -565,6 +580,9 @@ int mt_cpufreq_dts_map(void)
 		return -ENODEV;
 
 	apmixed_base = (unsigned long)of_iomap(node, 0);
+	of_node_put(node);
+	if (GEN_DB_ON(!apmixed_base, "APMIXED Map Failed"))
+		return -ENOMEM;
 
 	/* mcucfg */
 	node = of_find_compatible_node(NULL, NULL, MCUCFG_NODE);
@@ -572,15 +590,12 @@ int mt_cpufreq_dts_map(void)
 		return -ENODEV;
 
 	mcucfg_base = (unsigned long)of_iomap(node, 0);
+	of_node_put(node);
 	if (GEN_DB_ON(!mcucfg_base, "MCUCFG Map Failed"))
 		return -ENOMEM;
 
 	return 0;
 }
-
-#define CPUFREQ_EFUSE_IDX_0 50
-#define CPUFREQ_SEG_CODE_IDX_0 7
-#define CPUFREQ_BIN_CODE_IDX_0 120
 
 unsigned int _mt_cpufreq_get_cpu_level(void)
 {
@@ -601,6 +616,9 @@ unsigned int _mt_cpufreq_get_cpu_level(void)
 			(val == 0x50) || (val == 0x0A) || (val == 0xA0) ||
 			(val == 0x05) || (val == 0x60) || (val == 0x06))
 		lv = CPU_LEVEL_6;
+	else
+		tag_pr_notice("unknown segment code 0x%x, fallback to level %d\n",
+			val, lv);
 
 	if (ptp_val <= 0x10 && lv == CPU_LEVEL_0)
 		lv = CPU_LEVEL_3;
@@ -629,6 +647,8 @@ void cpufreq_get_cluster_cpus(struct cpumask *cpu_mask, unsigned int cid)
 		cpumask_clear(cpu_mask);
 		cpumask_set_cpu(6, cpu_mask);
 		cpumask_set_cpu(7, cpu_mask);
+	} else {
+		cpumask_clear(cpu_mask);
 	}
 
 	cpufreq_ver("cluster%d: cpumask = %*pbl\n",

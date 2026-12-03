@@ -1859,7 +1859,11 @@ static int __init _mt_cpufreq_pdrv_init(void)
 	return 0;
 #endif
 
-	mt_cpufreq_dts_map();
+	ret = mt_cpufreq_dts_map();
+	if (ret) {
+		tag_pr_notice("%s dts map fail (%d)\n", __func__, ret);
+		return ret;
+	}
 
 #ifdef SINGLE_CLUSTER
 	cluster_num = (unsigned int)cpufreq_get_nr_clusters();

@@ -186,7 +186,7 @@ static int __init ppm_lcmoff_policy_init(void)
 
 	/* create procfs */
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		if (!proc_create(entries[i].name, 0664,
+		if (!proc_create(entries[i].name, 0644,
 			policy_dir, entries[i].fops)) {
 			ppm_err("%s(), create /proc/ppm/policy/%s failed\n",
 				__func__, entries[i].name);

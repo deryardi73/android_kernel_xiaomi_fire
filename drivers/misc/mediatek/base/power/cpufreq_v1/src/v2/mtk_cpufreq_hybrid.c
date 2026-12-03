@@ -1709,6 +1709,10 @@ void cpuhvfs_pvt_tbl_create(void)
 #endif
 
 	recordRef = ioremap_nocache(DBG_REPO_TBL_S, PVT_TBL_SIZE);
+	if (!recordRef) {
+		tag_pr_notice("DVFS - %s: ioremap recordRef failed\n", __func__);
+		return;
+	}
 	tag_pr_info("DVFS - @(Record)%s----->(%p)\n", __func__, recordRef);
 	memset_io((u8 *)recordRef, 0x00, PVT_TBL_SIZE);
 
@@ -1805,6 +1809,11 @@ void cpuhvfs_pvt_tbl_create(void)
 
 #ifdef CCI_MAP_TBL_SUPPORT
 	record_CCI_Ref = ioremap_nocache(DBG_REPO_CCI_TBL_S, PVT_CCI_TBL_SIZE);
+	if (!record_CCI_Ref) {
+		tag_pr_notice("DVFS - %s: ioremap record_CCI_Ref failed\n",
+			__func__);
+		return;
+	}
 	tag_pr_info("DVFS - @(Record)%s----->(%p)\n", __func__, record_CCI_Ref);
 	memset_io((u8 *)record_CCI_Ref, 0x00, PVT_CCI_TBL_SIZE);
 
@@ -1830,6 +1839,11 @@ void cpuhvfs_pvt_tbl_create(void)
 #endif
 	record_IMAX_Ref = ioremap_nocache(DBG_REPO_IMAX_TBL_S,
 			PVT_IMAX_TBL_SIZE);
+	if (!record_IMAX_Ref) {
+		tag_pr_notice("DVFS - %s: ioremap record_IMAX_Ref failed\n",
+			__func__);
+		return;
+	}
 	tag_pr_info("DVFS - @(IMAX Record)%s----->(%p)\n", __func__,
 			record_IMAX_Ref);
 	memset_io((u8 *)record_IMAX_Ref, 0x00, PVT_IMAX_TBL_SIZE);
@@ -1911,7 +1925,7 @@ static int create_cpuhvfs_debug_fs(void)
 	}
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		if (!proc_create_data(entries[i].name, 0664,
+		if (!proc_create_data(entries[i].name, 0644,
 		    dir, entries[i].fops, entries[i].data))
 			tag_pr_notice("%s(), create /proc/cpuhvfs/%s failed\n",
 						__func__, entries[i].name);

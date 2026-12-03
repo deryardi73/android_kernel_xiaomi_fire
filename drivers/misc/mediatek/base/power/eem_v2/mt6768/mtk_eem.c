@@ -3715,6 +3715,10 @@ static int eem_probe(struct platform_device *pdev)
 
 	/* Setup IO addresses */
 	eem_base = of_iomap(node, 0);
+	if (!eem_base) {
+		eem_debug("[EEM] eem_base map failed\n");
+		return 0;
+	}
 	eem_debug("[EEM] eem_base = 0x%p\n", eem_base);
 	eem_irq_number = irq_of_parse_and_map(node, 0);
 	eem_debug("[THERM_CTRL] eem_irq_number=%d\n", eem_irq_number);
@@ -4601,7 +4605,7 @@ static int create_procfs(void)
 	 */
 	if (ctrl_EEM_Enable != 0 && eem_checkEfuse == 1) {
 		for (i = 0; i < ARRAY_SIZE(eem_entries); i++) {
-			if (!proc_create(eem_entries[i].name, 0664,
+			if (!proc_create(eem_entries[i].name, 0644,
 						eem_dir, eem_entries[i].fops)) {
 				eem_error("[%s]: create /proc/eem/%s failed\n",
 						__func__,
@@ -4626,7 +4630,7 @@ static int create_procfs(void)
 
 			for (i = 0; i < ARRAY_SIZE(det_entries); i++) {
 				if (!proc_create_data(det_entries[i].name,
-					0664,
+					0644,
 					det_dir,
 					det_entries[i].fops, det)) {
 					eem_debug

@@ -222,7 +222,7 @@ static int mt_mdpm_create_procfs(void)
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
 		if (!proc_create
-		    (entries[i].name, 0664, dir, entries[i].fops))
+		    (entries[i].name, 0644, dir, entries[i].fops))
 			pr_err("@%s: create /proc/mdpm/%s failed\n", __func__,
 				    entries[i].name);
 	}

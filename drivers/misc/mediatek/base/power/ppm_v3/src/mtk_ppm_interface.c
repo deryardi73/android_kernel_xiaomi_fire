@@ -445,14 +445,14 @@ int ppm_procfs_init(void)
 	}
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		if (!proc_create(entries[i].name, 0664,
+		if (!proc_create(entries[i].name, 0644,
 			dir, entries[i].fops))
 			ppm_err("%s(), create /proc/ppm/%s failed\n",
 				__func__, entries[i].name);
 	}
 
 	for_each_ppm_clusters(i) {
-		if (sprintf(str, "dump_cluster_%d_dvfs_table", i) == 0)
+		if (snprintf(str, sizeof(str), "dump_cluster_%d_dvfs_table", i) <= 0)
 			continue;
 
 		if (!proc_create_data(str, 0644,

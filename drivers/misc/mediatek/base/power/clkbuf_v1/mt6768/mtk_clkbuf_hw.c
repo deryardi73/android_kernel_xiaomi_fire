@@ -1580,9 +1580,13 @@ int clk_buf_dts_map(void)
 #else
 	node = of_find_compatible_node(NULL, NULL, "mediatek,mt6768-pwrap");
 #endif
-	if (node)
+	if (node) {
 		pwrap_base = of_iomap(node, 0);
-	else {
+		if (!pwrap_base) {
+			pr_notice("%s can't map pwrap\n", __func__);
+			return -1;
+		}
+	} else {
 		pr_notice("%s can't find compatible node for pwrap\n",
 			__func__);
 		return -1;

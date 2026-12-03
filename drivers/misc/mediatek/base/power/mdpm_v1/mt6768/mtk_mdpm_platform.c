@@ -594,7 +594,8 @@ int get_md1_dBm_power(unsigned int scenario, u32 *share_mem,
 
 	usedBytes = 0;
 	for (i = 0; i < SHARE_MEM_BLOCK_NUM; i++) {
-		usedBytes += sprintf(log_buffer + usedBytes, "0x%x ",
+		usedBytes += scnprintf(log_buffer + usedBytes,
+			sizeof(log_buffer) - usedBytes, "0x%x ",
 			share_mem[i]);
 
 		if ((i + 1) % 10 == 0) {

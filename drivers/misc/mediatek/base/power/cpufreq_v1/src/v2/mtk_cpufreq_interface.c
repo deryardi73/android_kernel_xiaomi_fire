@@ -583,6 +583,7 @@ static ssize_t cpufreq_cci_map_table_proc_write(struct file *file,
 		tag_pr_info(
 		"Usage: echo <L_idx> <B_idx> <result> <mode>\n");
 
+	free_page((unsigned long)buf);
 	return count;
 }
 /* cpufreq_cci_mode */
@@ -665,6 +666,7 @@ static ssize_t cpufreq_imax_enable_proc_write(struct file *file,
 #endif
 	}
 
+	free_page((unsigned long)buf);
 	return count;
 }
 
@@ -717,6 +719,7 @@ static ssize_t cpufreq_imax_thermal_protect_proc_write(struct file *file,
 #endif
 	}
 
+	free_page((unsigned long)buf);
 	return count;
 }
 
@@ -789,7 +792,7 @@ int cpufreq_procfs_init(void)
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
 		if (!proc_create
-		    (entries[i].name, 0664, dir, entries[i].fops))
+		    (entries[i].name, 0644, dir, entries[i].fops))
 			tag_pr_notice("%s(), create /proc/cpufreq/%s failed\n",
 				__func__, entries[i].name);
 	}
@@ -806,7 +809,7 @@ int cpufreq_procfs_init(void)
 
 		for (i = 0; i < ARRAY_SIZE(cpu_entries); i++) {
 			if (!proc_create_data
-			    (cpu_entries[i].name, 0664,
+			    (cpu_entries[i].name, 0644,
 			    cpu_dir, cpu_entries[i].fops, p))
 				tag_pr_notice
 				("%s(), create /proc/cpufreq/%s/%s failed\n",
