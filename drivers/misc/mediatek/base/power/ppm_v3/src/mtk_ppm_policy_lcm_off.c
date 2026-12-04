@@ -15,6 +15,8 @@
 static void ppm_lcmoff_update_limit_cb(void);
 static void ppm_lcmoff_status_change_cb(bool enable);
 static int lcmoff_min_freq;
+/* 1: lock every cluster to its lowest OPP while LCM is off */
+static int lcmoff_lock_lowest = 1;
 
 /* other members will init by ppm_main */
 static struct ppm_policy_data lcmoff_policy = {
@@ -44,6 +46,18 @@ static void ppm_lcmoff_update_limit_cb(void)
 	FUNC_ENTER(FUNC_LV_POLICY);
 
 	ppm_clear_policy_limit(&lcmoff_policy);
+
+	if (lcmoff_lock_lowest) {
+		/* min == max == lowest OPP idx: pin every cluster */
+		for (i = 0; i < lcmoff_policy.req.cluster_num; i++) {
+			int idx = get_cluster_min_cpufreq_idx(i);
+
+			lcmoff_policy.req.limit[i].min_cpufreq_idx = idx;
+			lcmoff_policy.req.limit[i].max_cpufreq_idx = idx;
+		}
+		FUNC_EXIT(FUNC_LV_POLICY);
+		return;
+	}
 
 	/* only apply min freq for LL cluster */
 	for (i = 0; i < 1; i++) {
@@ -102,6 +116,9 @@ static void ppm_lcmoff_switch(int onoff)
 
 	ppm_unlock(&lcmoff_policy.lock);
 
+	/* apply (or release) the limit right now */
+	mt_ppm_main();
+
 	FUNC_EXIT(FUNC_LV_POLICY);
 }
 
@@ -114,20 +131,21 @@ static int ppm_lcmoff_fb_notifier_callback(struct notifier_block *self,
 	FUNC_ENTER(FUNC_LV_POLICY);
 
 	/* skip if it's not a blank event */
-	if (event != FB_EVENT_BLANK)
+	if (event != FB_EVENT_BLANK && event != FB_EARLY_EVENT_BLANK)
 		return 0;
 
 	blank = *(int *)evdata->data;
 	ppm_ver("@%s: blank = %d, event = %lu\n", __func__, blank, event);
 
 	switch (blank) {
-	/* LCM ON */
+	/* LCM ON: release as early as possible so wake-up is not slowed */
 	case FB_BLANK_UNBLANK:
 		ppm_lcmoff_switch(1);
 		break;
-	/* LCM OFF */
+	/* LCM OFF: lock only after the panel is really blanked */
 	case FB_BLANK_POWERDOWN:
-		ppm_lcmoff_switch(0);
+		if (event == FB_EVENT_BLANK)
+			ppm_lcmoff_switch(0);
 		break;
 	default:
 		break;
@@ -169,6 +187,35 @@ static ssize_t ppm_lcmoff_min_freq_proc_write(struct file *file,
 }
 
 PROC_FOPS_RW(lcmoff_min_freq);
+
+static int ppm_lcmoff_lock_lowest_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "lcmoff_lock_lowest = %d\n", lcmoff_lock_lowest);
+
+	return 0;
+}
+
+static ssize_t ppm_lcmoff_lock_lowest_proc_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *pos)
+{
+	unsigned int val = 0;
+
+	char *buf = ppm_copy_from_user_for_proc(buffer, count);
+
+	if (!buf)
+		return -EINVAL;
+
+	if (!kstrtouint(buf, 10, &val)) {
+		lcmoff_lock_lowest = val ? 1 : 0;
+		mt_ppm_main();
+	} else
+		ppm_err("@%s: Invalid input!\n", __func__);
+
+	free_page((unsigned long)buf);
+	return count;
+}
+
+PROC_FOPS_RW(lcmoff_lock_lowest);
 static int __init ppm_lcmoff_policy_init(void)
 {
 	int ret = 0, i;
@@ -180,6 +227,7 @@ static int __init ppm_lcmoff_policy_init(void)
 
 	const struct pentry entries[] = {
 		PROC_ENTRY(lcmoff_min_freq),
+		PROC_ENTRY(lcmoff_lock_lowest),
 	};
 
 	FUNC_ENTER(FUNC_LV_POLICY);
@@ -210,8 +258,6 @@ static int __init ppm_lcmoff_policy_init(void)
 
 #ifdef LCMOFF_MIN_FREQ
 	lcmoff_min_freq = LCMOFF_MIN_FREQ;
-#else
-	lcmoff_policy.is_enabled = false;
 #endif
 
 	ppm_info("@%s: register %s done!\n", __func__, lcmoff_policy.name);
